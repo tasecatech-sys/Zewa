@@ -710,6 +710,17 @@ function relinkFacturaCot(f, prevCotId) {
   DB.abonos.filter((a) => a.cotizacionId === f.cotizacionId && a.estado !== 'Anulado').forEach((a) => { a.facturaId = f.id; });
 }
 
+/* ¿El documento usa una versión de plantilla distinta de la plantilla activa actual? */
+function disenoPendiente(tipo, d) {
+  const act = plantillaActiva(tipo);
+  if (!act || (d.plantilla && d.plantilla.id === act.id && d.plantilla.version === act.version)) return null;
+  const p = DB.plantillas.find((x) => x.id === act.id);
+  const v = p?.versiones.find((x) => x.version === act.version);
+  const ant = d.plantilla && DB.plantillas.find((x) => x.id === d.plantilla.id);
+  return { nueva: act, nombre: p?.nombre || 'Plantilla', nota: v?.nota || '', antes: ant ? `${ant.nombre} v${d.plantilla.version}` : 'Diseño por defecto' };
+}
+const btnDiseno = (tipo, d, manage) => (manage && disenoPendiente(tipo, d)
+  ? `<button class="btn" data-act="diseno" title="Hay una versión más reciente de la plantilla">${ico('layout')}Aplicar diseño actual</button>` : '');
 const isWordDoc = (d) => { const c = plantillaConfig(d.plantilla); return c.formato === 'word' && !!c.docx; };
 function docActions(tipo, d) {
   const isCot = tipo === 'cotizacion';
@@ -722,6 +733,7 @@ function docActions(tipo, d) {
     <button class="btn" data-act="pdf">${ico('download')}PDF</button>
     ${isWordDoc(d) ? `<button class="btn" data-act="word">${ico('download')}Word</button>` : ''}
     ${manage ? `<button class="btn" data-act="sign">${ico('pen')}Firmar</button>` : ''}
+    ${btnDiseno(tipo, d, manage)}
     ${manage && !locked ? `<button class="btn danger" data-act="anular">${ico('x')}Anular</button>` : ''}
     ${manage && isCot && !locked ? `<a class="btn" href="#/abonos/nuevo?cot=${d.id}">${ico('cash')}Cobro</a><button class="btn primary" data-act="convert">${ico('arrow')}Convertir a factura</button>` : ''}
     ${manage && !isCot && !locked && facturaResumen(d).saldo > 0 ? `<a class="btn primary" href="#/abonos/nuevo?fac=${d.id}">${ico('cash')}Registrar pago</a>` : ''}`;
@@ -733,7 +745,16 @@ function bindDocActions(tipo, d) {
   view.onclick = async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act;
-    if (['sign', 'dup', 'anular', 'convert', 'estado'].includes(act) && !puedeGestionar(modulo)) return toast('Tu rol no tiene permiso para esta acción.', 'bad');
+    if (['sign', 'dup', 'anular', 'convert', 'estado', 'diseno'].includes(act) && !puedeGestionar(modulo)) return toast('Tu rol no tiene permiso para esta acción.', 'bad');
+    if (act === 'diseno') {
+      const pend = disenoPendiente(tipo, d); if (!pend) return;
+      const ok = await confirmBox('Aplicar el diseño actual',
+        `${{ cotizacion: 'Este presupuesto', factura: 'Esta factura', abono: 'Este cobro' }[tipo]} usa <b>${esc(pend.antes)}</b>. Se le aplicará <b>${esc(pend.nombre)} v${pend.nueva.version}</b>${pend.nota ? ` (${esc(pend.nota)})` : ''}.<br><br>Solo cambia el diseño del documento (encabezado, firma, textos y estilo de la plantilla). Los importes, las líneas, el cliente, las fechas y el número <b>no cambian</b>.`, 'Aplicar diseño');
+      if (!ok) return;
+      d.plantilla = { ...pend.nueva }; d.actualizado = new Date().toISOString();
+      audit('Editar', ent, d.numero, `Diseño actualizado a la plantilla «${pend.nombre}» v${pend.nueva.version} (sin cambios en importes ni datos)`, [{ campo: 'plantilla', antes: pend.antes, despues: `${pend.nombre} v${pend.nueva.version}` }]);
+      persist(); toast('Diseño actualizado'); route(); return;
+    }
     if (act === 'pdf') { printDoc(tipo, d); audit('Descargar', ent, d.numero, 'PDF generado'); persist(); }
     if (act === 'word') { downloadWord(tipo, d); audit('Descargar', ent, d.numero, 'Word generado'); persist(); }
     if (act === 'mail') sendMail(tipo, d);
@@ -928,7 +949,7 @@ function AbonoDetalle(id) {
   const a = getAbo(id); if (!a) return notFound();
   const manage = puedeGestionar('abonos');
   view.innerHTML = pageHead(`${a.numero} ${badge(a.estado)}`, `${esc(a.concepto)} · ${esc(clienteNombre(a.clienteId))} · ${fmtMoney(a.valor)}`,
-    `<button class="btn" data-act="mail">${ico('mail')}Enviar</button><button class="btn" data-act="pdf">${ico('download')}PDF</button>${isWordDoc(a) ? `<button class="btn" data-act="word">${ico('download')}Word</button>` : ''}${manage ? `<button class="btn" data-act="sign">${ico('pen')}Firmar</button>` : ''}${manage && a.estado !== 'Anulado' ? `<button class="btn danger" id="anular">${ico('x')}Anular</button>` : ''}`,
+    `<button class="btn" data-act="mail">${ico('mail')}Enviar</button><button class="btn" data-act="pdf">${ico('download')}PDF</button>${isWordDoc(a) ? `<button class="btn" data-act="word">${ico('download')}Word</button>` : ''}${btnDiseno('abono', a, manage)}${manage ? `<button class="btn" data-act="sign">${ico('pen')}Firmar</button>` : ''}${manage && a.estado !== 'Anulado' ? `<button class="btn danger" id="anular">${ico('x')}Anular</button>` : ''}`,
     `<a href="#/abonos">Cobros</a> / ${a.numero}`) +
     `<div class="grid g-main"><div class="card">${docPreview('abono', a)}</div><div class="grid" style="align-content:start">
       <div class="card card-pad"><div class="kv" style="grid-template-columns:1fr 1fr">${[['Presupuesto', getCot(a.cotizacionId) ? `<a href="#/cotizaciones/${a.cotizacionId}">${getCot(a.cotizacionId).numero}</a>` : '—'], ['Factura', getFac(a.facturaId) ? `<a href="#/facturas/${a.facturaId}">${getFac(a.facturaId).numero}</a>` : '—'], ['Forma de pago', esc(a.formaPago)], ['Banco', esc(a.banco)], ['Referencia', esc(a.referencia || '—')], ['Registrado por', esc(a.creadoPor)]].map(([k, v]) => `<div><small>${k}</small><span>${v}</span></div>`).join('')}</div></div>
