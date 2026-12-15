@@ -368,6 +368,7 @@ textarea.in { resize: vertical; min-height: 70px; }
 .doc .d-block h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--c1); margin-bottom: 6px; }
 .doc .d-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
 .doc .d-cols div small { color: #64748b; margin-right: 6px; }
+.doc .d-cols .d-full { grid-column: 1 / -1; }
 .doc table { width: 100%; border-collapse: collapse; }
 .doc th { background: var(--c1); color: #fff; padding: 8px 10px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .doc td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
