@@ -36,11 +36,12 @@ const Nube = (() => {
     proveedores: { table: 'fac_proveedores', fin: true, ret: 'codigo', cols: [C('codigo'), C('razonSocial', 'razon_social'), C('nit', 'nif'), C('email'), C('telefono'), C('categoria'), ...AUD] },
     compras: { table: 'fac_compras', fin: true, ret: 'numero', cols: [C('numero'), C('numeroFactura', 'numero_factura'), C('fecha', 'fecha', 'd'), C('vence', 'vence', 'd'), C('proveedorId', 'proveedor_id', 'r'), C('categoria'), C('obraId', 'obra_id', 'r'), C('estado'), C('items', 'lineas', 'j'), ...AUD] },
     empleados: { table: 'fac_empleados', fin: true, ret: 'codigo', cols: [C('codigo'), C('nombre'), C('nif'), C('puesto'), C('estado'), C('salarioBrutoAnual', 'salario_bruto_anual', 'n'), ...AUD] },
+    partes: { table: 'fac_partes', fin: true, cols: [C('fecha', 'fecha', 'd'), C('proyecto'), C('obraId', 'obra_id', 'r'), C('marcas', 'marcas', 'j'), ...AUD] },
     nominas: { table: 'fac_nominas', fin: true, cols: [C('periodo'), C('empleadoId', 'empleado_id', 'r'), C('obraId', 'obra_id', 'r'), C('estado'), ...AUD] },
     movimientos: { table: 'fac_movimientos', fin: true, ret: 'numero', cols: [C('numero'), C('fecha', 'fecha', 'd'), C('tipo'), C('categoria'), C('concepto'), C('importe', 'importe', 'n'), C('cuenta'), C('compraId', 'compra_id', 'r'), C('nominaId', 'nomina_id', 'r'), C('obraId', 'obra_id', 'r'), C('referencia'), C('estado'), ...AUD] },
     auditoria: { table: 'fac_auditoria', insertOnly: true, noExtra: true, cols: [C('fecha', 'fecha', 'ts'), C('usuario'), C('rol'), C('accion'), C('entidad'), C('ref'), C('detalle'), C('cambios', 'cambios', 'j')] },
   };
-  const ORDEN = ['roles', 'usuarios', 'clientes', 'inventario', 'plantillas', 'cotizaciones', 'facturas', 'abonos', 'proveedores', 'compras', 'empleados', 'nominas', 'movimientos', 'documentos', 'auditoria'];
+  const ORDEN = ['roles', 'usuarios', 'clientes', 'inventario', 'plantillas', 'cotizaciones', 'facturas', 'abonos', 'proveedores', 'compras', 'empleados', 'partes', 'nominas', 'movimientos', 'documentos', 'auditoria'];
   let finOK = true;       // false si aún no se ejecutó supabase_finanzas.sql (las tablas no existen)
   const EMPRESA_COLS = [C('razonSocial', 'razon_social'), C('nit', 'nif'), C('direccion'), C('codigoPostal', 'codigo_postal'), C('ciudad', 'localidad'), C('provincia'), C('pais'), C('telefono'), C('email'), C('banco'), C('titular'), C('cuenta'), C('moneda'), C('ivaDefault', 'iva_default', 'n')];
 
@@ -73,6 +74,7 @@ const Nube = (() => {
     if (row.firmas === null) row.firmas = {};
     if (row.cambios === null) row.cambios = [];
     if (row.permisos === null) row.permisos = {};
+    if (row.marcas === null) row.marcas = {};
     // columnas obligatorias con valor por defecto: si vienen vacías, que las ponga el servidor
     ['creado', 'fecha', 'estado', 'sistema', 'activo'].forEach((c) => { if (row[c] === null) delete row[c]; });
     if (row.lineas === null) row.lineas = [];
@@ -146,7 +148,7 @@ const Nube = (() => {
     ]);
     // Tablas de finanzas: si todavía no existen en el servidor, la app funciona igual y avisa en esos módulos
     const faltan = [];
-    const finTablas = ['proveedores', 'compras', 'empleados', 'nominas', 'movimientos'];
+    const finTablas = ['proveedores', 'compras', 'empleados', 'partes', 'nominas', 'movimientos'];
     const fin = await Promise.all(finTablas.map((k) => fetchAll(SPECS[k].table, 'creado').catch((e) => {
       if (/does not exist|could not find the table|schema cache/i.test(e.message)) { faltan.push(SPECS[k].table); return []; }
       throw e;

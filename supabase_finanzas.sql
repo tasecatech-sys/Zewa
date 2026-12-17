@@ -160,3 +160,31 @@ where not sistema and nombre = 'Contabilidad';
 update public.fac_roles
 set permisos = '{"compras":"ninguno","nominas":"ninguno","tesoreria":"ninguno","obras":"ver","impuestos":"ninguno","resultados":"ninguno"}'::jsonb || permisos
 where not sistema and nombre = 'Comercial';
+
+-- ---------- Parte diario (nóminas por días trabajados) ----------
+-- Una fila por día: en qué proyecto se trabajó y quién fue.
+-- marcas = { "<id empleado>": 1 | 0.5 }  (1 = día completo, 0.5 = medio día)
+create table if not exists public.fac_partes (
+  id text primary key,
+  empresa_id uuid not null references public.fac_empresas on delete cascade,
+  fecha date not null,
+  proyecto text,
+  obra_id text references public.fac_cotizaciones on delete set null,
+  marcas jsonb not null default '{}',
+  extra jsonb not null default '{}',
+  creado timestamptz not null default now(),
+  creado_por text,
+  actualizado timestamptz,
+  unique (empresa_id, fecha)
+);
+alter table public.fac_partes enable row level security;
+drop policy if exists sel on public.fac_partes;
+drop policy if exists ins on public.fac_partes;
+drop policy if exists upd on public.fac_partes;
+drop policy if exists del on public.fac_partes;
+create policy sel on public.fac_partes for select to authenticated using (empresa_id = public.fac_mi_empresa() and public.fac_permiso('nominas') <> 'ninguno');
+create policy ins on public.fac_partes for insert to authenticated with check (empresa_id = public.fac_mi_empresa() and public.fac_gestiona(variadic array['nominas']));
+create policy upd on public.fac_partes for update to authenticated using (empresa_id = public.fac_mi_empresa() and public.fac_gestiona(variadic array['nominas'])) with check (empresa_id = public.fac_mi_empresa());
+create policy del on public.fac_partes for delete to authenticated using (empresa_id = public.fac_mi_empresa() and public.fac_gestiona(variadic array['nominas']));
+revoke all on public.fac_partes from anon;
+grant select, insert, update, delete on public.fac_partes to authenticated;

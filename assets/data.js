@@ -89,7 +89,7 @@ Los retrasos derivados de la falta de suministro de materiales, decisiones pendi
 El presente presupuesto contempla únicamente los trabajos y suministros expresamente detallados en sus partidas. Cualquier modificación solicitada por el cliente, así como los trabajos adicionales que puedan surgir durante la ejecución de la obra y que no estuvieran contemplados inicialmente, deberán valorarse y comunicarse previamente para su aceptación. Estas modificaciones podrán implicar ajustes en el importe final y en los plazos de ejecución. La fecha de inicio y el plazo estimado de ejecución se concretarán una vez formalizada la reserva y definidos los aspectos necesarios del proyecto. Los plazos podrán verse modificados por imprevistos técnicos, cambios solicitados por el cliente, retrasos en el suministro de materiales o circunstancias ajenas al control de Zewá Reformas. En caso de incumplimiento de los plazos de pago acordados, Zewá Reformas se reserva el derecho de suspender temporalmente los trabajos, previa comunicación al cliente, hasta que se regularicen los importes pendientes. Esta suspensión podrá implicar una reprogramación de la obra y de su fecha de finalización.`;
 
 /* ---------- finanzas: compras, nóminas, tesorería e impuestos (ver assets/finanzas.js) ---------- */
-const COLECCIONES_FIN = ['proveedores', 'compras', 'empleados', 'nominas', 'movimientos'];
+const COLECCIONES_FIN = ['proveedores', 'compras', 'empleados', 'partes', 'nominas', 'movimientos'];
 /* Parámetros fiscales por defecto (España). Orientativos: se ajustan en Configuración con la gestoría. */
 const FISCAL_DEFAULT = {
   tesSaldoInicial: 0,          // saldo en bancos en la fecha indicada
@@ -339,7 +339,7 @@ function seed() {
     version: 1, lexico: 'es-ES', usuarioActual: 'admin', seq: { COT: 0, FAC: 0, ABO: 0, CLI: 0, INV: 0, USR: 3 },
     empresa: { razonSocial: 'ZEWÁ REFORMAS', nit: 'B00000000', direccion: 'Calle Ejemplo, 1', ciudad: 'Madrid', codigoPostal: '28001', provincia: 'Madrid', pais: 'España', moneda: 'EUR', ivaDefault: 21, telefono: '641 486 231', email: 'zewareformas@gmail.com', banco: 'CaixaBank', titular: 'ZEWÁ REFORMAS', cuenta: 'ES00 0000 0000 0000 0000 0000' },
     clientes: [], cotizaciones: [], abonos: [], facturas: [], plantillas: [], documentos: [], auditoria: [], inventario: [],
-    proveedores: [], compras: [], empleados: [], nominas: [], movimientos: [],
+    proveedores: [], compras: [], empleados: [], partes: [], nominas: [], movimientos: [],
     roles: defaultRoles(), usuarios: defaultUsuarios(),
   };
   DB = db;

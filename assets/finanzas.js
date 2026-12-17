@@ -97,6 +97,7 @@ function nominaEstado(n) {
 }
 /* Nómina propuesta para un empleado y un mes, a partir de su ficha */
 function nominaPropuesta(emp, periodo) {
+  if (porDias(emp)) return { ...nominaDias(emp, periodo), estado: 'Calculada' };
   const anual = +emp.salarioBrutoAnual || 0, modo = modoPagas(emp.pagas), mes = +periodo.slice(5, 7);
   const base = modo === '12' ? anual / 12 : anual / 14;
   const prorrata = modo === '12' ? 0 : anual / 84;   // (2 pagas extra) / 12 meses
@@ -109,6 +110,49 @@ function nominaPropuesta(emp, periodo) {
     ssTrabPct: finFiscal('ssTrabPct'), ssEmpPct: finFiscal('ssEmpPct'), ssAtPct: finFiscal('ssAtPct'),
     estado: 'Calculada',
   };
+}
+
+/* ---------------- parte diario · nóminas por días trabajados ----------------
+   Cada día se apunta en qué proyecto se trabajó y quién fue (1 = día, ½ = medio día).
+   A fin de mes: días × precio por día + horas extra × precio hora + pluses − anticipos.
+   Es un pago informal: sin Seguridad Social ni IRPF (los % quedan a 0). */
+const MODO_DIAS = 'Por días trabajados';
+const MODOS_PAGO = ['Nómina mensual', MODO_DIAS];
+const porDias = (e) => e?.modoPago === MODO_DIAS;
+const partesDelMes = (periodo) => (DB.partes || []).filter((p) => (p.fecha || '').startsWith(periodo));
+const fmtDias = (x) => fmtNumero(x, 0, 1);
+function diasEmpleado(empId, periodo) {
+  const rep = new Map(); let dias = 0;
+  partesDelMes(periodo).forEach((p) => {
+    const v = +p.marcas?.[empId] || 0; if (!v) return;
+    dias += v;
+    const k = p.obraId || 't:' + norm(p.proyecto || '');
+    const r = rep.get(k) || { obraId: p.obraId || '', proyecto: p.proyecto || '', dias: 0 };
+    r.dias += v; rep.set(k, r);
+  });
+  return { dias: r2(dias), reparto: [...rep.values()].map((r) => ({ ...r, dias: r2(r.dias) })).sort((a, b) => b.dias - a.dias) };
+}
+/* Importes de la nómina por días. `prev` = nómina ya existente: se conservan sus precios, horas extra, pluses y anticipos */
+function nominaDias(emp, periodo, prev = {}) {
+  const { dias, reparto } = diasEmpleado(emp.id, periodo);
+  const num = (k, def) => (prev[k] === undefined || prev[k] === '' ? def : +prev[k] || 0);
+  const precioDia = num('precioDia', +emp.precioDia || 0), precioHora = num('precioHora', +emp.precioHoraExtra || 0), horasExtraN = num('horasExtraN', 0);
+  return {
+    periodo, empleadoId: emp.id, modo: 'dias', dias, precioDia, horasExtraN, precioHora, reparto,
+    obraId: reparto.find((r) => r.obraId)?.obraId || '', obraPct: 100,
+    salarioBase: r2(dias * precioDia), horasExtra: r2(horasExtraN * precioHora),
+    complementos: num('complementos', 0), dietas: num('dietas', 0), otrasDeducciones: num('otrasDeducciones', 0),
+    pagaExtra: 0, prorrataCC: 0, irpfPct: 0, ssTrabPct: 0, ssEmpPct: 0, ssAtPct: 0,
+  };
+}
+const repartoTexto = (n) => (n.reparto || []).map((r) => `${r.obraId ? obraNombre(r.obraId) : r.proyecto || 'Sin proyecto'}: ${fmtDias(r.dias)} d`).join(' · ');
+/* Parte del coste de una nómina que corresponde a una obra */
+function fraccionObra(n, obraId) {
+  if (n.modo === 'dias') {
+    const tot = sumBy(n.reparto || [], (r) => r.dias);
+    return tot ? sumBy((n.reparto || []).filter((r) => r.obraId === obraId), (r) => r.dias) / tot : 0;
+  }
+  return n.obraId === obraId ? pctObra(n) / 100 : 0;
 }
 
 /* ---------------- tesorería ----------------
@@ -219,12 +263,12 @@ function balanceSituacion() {
 function invDeLinea(it) { return (it.invId && getInvItem(it.invId)) || DB.inventario.find((i) => norm(i.nombre) === norm(it.concepto)); }
 function obraCostes(cot) {
   const compras = comprasActivas().filter((c) => c.obraId === cot.id);
-  const noms = nominasActivas().filter((n) => n.obraId === cot.id);
+  const noms = nominasActivas().filter((n) => fraccionObra(n, cot.id) > 0);
   const movs = movsActivos().filter((m) => m.obraId === cot.id && m.tipo === 'Salida' && MOV_GASTO.includes(m.categoria));
   const g = { mat: 0, sub: 0, otros: 0 };
   compras.forEach((c) => { g[grupoGasto(c.categoria)] += compraCalc(c).coste; });
   g.otros += sumBy(movs, (m) => m.importe);
-  const manoObra = r2(sumBy(noms, (n) => nominaCalc(n).coste * pctObra(n) / 100));
+  const manoObra = r2(sumBy(noms, (n) => nominaCalc(n).coste * fraccionObra(n, cot.id)));
   const presupuestado = r2(docTotals(cot.items).base);
   const fac = cot.facturaId ? getFac(cot.facturaId) : null;
   const facturado = fac && fac.estado !== 'Anulada' ? r2(docTotals(fac.items).base) : 0;
@@ -623,20 +667,22 @@ function ProveedorDetalle(id) {
    NÓMINAS · EMPLEADOS
    ========================================================== */
 function Nominas(query = {}) {
-  const tab = query.tab || 'nominas';
+  const hayDias = DB.empleados.some(porDias);
+  const tab = query.tab || (hayDias ? 'parte' : 'nominas');
   const periodo = /^\d{4}-\d{2}$/.test(query.p || '') ? query.p : todayISO().slice(0, 7);
   const manage = puedeGestionar('nominas');
   const delMes = DB.nominas.filter((n) => n.periodo === periodo);
   const act = delMes.filter((n) => n.estado !== 'Anulada');
   const T = (k) => r2(sumBy(act, (n) => nominaCalc(n)[k]));
   const altas = DB.empleados.filter((e) => e.estado !== 'Baja');
-  const sinNomina = altas.filter((e) => !act.some((n) => n.empleadoId === e.id));
+  const sinNomina = altas.filter((e) => !act.some((n) => n.empleadoId === e.id) && (!porDias(e) || diasEmpleado(e.id, periodo).dias > 0));
   const pendientes = act.filter((n) => nominaEstado(n) === 'Pendiente de pago');
   view.innerHTML = pageHead('Nóminas', 'Empleados, nóminas mensuales, Seguridad Social y retenciones de IRPF',
-    manage ? (tab === 'empleados' ? `<a class="btn primary" href="#/nominas/empleados/nuevo">${ico('plus')}Nuevo empleado</a>` : `<a class="btn" href="#/nominas/nueva?p=${periodo}">${ico('plus')}Nómina suelta</a>${sinNomina.length ? `<button class="btn primary" id="gen">${ico('plus')}Generar ${sinNomina.length} nómina(s) de ${nombrePeriodo(periodo)}</button>` : ''}`) : '') + avisoFin() +
-    `<div class="card">${tabsHTML([['nominas', 'Nóminas del mes'], ['empleados', `Empleados (${altas.length} de alta)`]], tab, `/nominas?p=${periodo}&tab=`)}<div id="body"></div></div>`;
+    manage ? (tab === 'empleados' ? `<a class="btn primary" href="#/nominas/empleados/nuevo">${ico('plus')}Nuevo empleado</a>` : tab === 'parte' ? (hayDias ? `<button class="btn primary" id="calcDias">${ico('cash')}Calcular pagos de ${nombrePeriodo(periodo)}</button>` : '') : `<a class="btn" href="#/nominas/nueva?p=${periodo}">${ico('plus')}Nómina suelta</a>${sinNomina.length ? `<button class="btn primary" id="gen">${ico('plus')}Generar ${sinNomina.length} nómina(s) de ${nombrePeriodo(periodo)}</button>` : ''}`) : '') + avisoFin() +
+    `<div class="card">${tabsHTML([['parte', 'Parte diario'], ['nominas', 'Nóminas del mes'], ['empleados', `Empleados (${altas.length} de alta)`]], tab, `/nominas?p=${periodo}&tab=`)}<div id="body"></div></div>`;
   bindTabs();
   const body = $('#body');
+  if (tab === 'parte') return ParteDiario(body, periodo, manage);
   if (tab === 'empleados') {
     DataTable(body, {
       rows: () => DB.empleados, placeholder: 'Nombre, DNI/NIE, puesto…', searchText: (e) => [e.codigo, e.nombre, e.nif, e.puesto, e.naf].join(' '),
@@ -647,8 +693,8 @@ function Nominas(query = {}) {
         { k: 'nombre', label: 'Empleado', render: (e) => `<div class="strong">${esc(e.nombre)}</div><div class="muted">${esc(e.nif || '')}</div>` },
         { k: 'puesto', label: 'Puesto', render: (e) => `${esc(e.puesto || '')}<div class="muted">${esc(e.tipoContrato || '')}</div>` },
         { k: 'fechaAlta', label: 'Alta', render: (e) => fmtDate(e.fechaAlta) },
-        { k: 'salarioBrutoAnual', label: 'Bruto anual', cls: 'num', sort: (e) => +e.salarioBrutoAnual, render: (e) => `${fmtMoney(e.salarioBrutoAnual)}<div class="muted">${esc(e.pagas || '14 pagas')}</div>` },
-        { k: 'coste', label: 'Coste empresa / mes', cls: 'num', sort: (e) => nominaCalc(nominaPropuesta(e, '2000-01')).coste, render: (e) => fmtMoney(nominaCalc(nominaPropuesta(e, '2000-01')).coste), csv: (e) => r2(nominaCalc(nominaPropuesta(e, '2000-01')).coste) },
+        { k: 'salarioBrutoAnual', label: 'Retribución', cls: 'num', sort: (e) => (porDias(e) ? +e.precioDia || 0 : +e.salarioBrutoAnual), render: (e) => (porDias(e) ? `${fmtMoney(e.precioDia)} / día<div class="muted">Por días trabajados</div>` : `${fmtMoney(e.salarioBrutoAnual)}<div class="muted">Bruto anual · ${esc(e.pagas || '14 pagas')}</div>`), csv: (e) => (porDias(e) ? `${r2(e.precioDia)} / día` : r2(e.salarioBrutoAnual)) },
+        { k: 'coste', label: 'Coste empresa / mes', cls: 'num', sort: (e) => (porDias(e) ? 0 : nominaCalc(nominaPropuesta(e, '2000-01')).coste), render: (e) => (porDias(e) ? '<span class="muted">Según días</span>' : fmtMoney(nominaCalc(nominaPropuesta(e, '2000-01')).coste)), csv: (e) => (porDias(e) ? '' : r2(nominaCalc(nominaPropuesta(e, '2000-01')).coste)) },
         { k: 'estado', label: 'Estado', render: (e) => badge(e.estado || 'Alta') },
       ],
       onRow: (e) => go(`/nominas/empleados/${e.id}/editar`),
@@ -664,7 +710,7 @@ function Nominas(query = {}) {
   DataTable($('#tblN'), {
     rows: () => delMes, searchText: (n) => [empNombre(n.empleadoId), getEmp(n.empleadoId)?.nif, obraNombre(n.obraId)].join(' '), sort: 'emp', dir: 1, csv: 'nominas_' + periodo,
     columns: [
-      { k: 'emp', label: 'Empleado', sort: (n) => empNombre(n.empleadoId), render: (n) => `<div class="strong">${esc(empNombre(n.empleadoId))}</div><div class="muted">${esc(n.obraId ? obraNombre(n.obraId) : 'Estructura / general')}</div>`, csv: (n) => empNombre(n.empleadoId) },
+      { k: 'emp', label: 'Empleado', sort: (n) => empNombre(n.empleadoId), render: (n) => `<div class="strong">${esc(empNombre(n.empleadoId))}</div><div class="muted">${n.modo === 'dias' ? `${fmtDias(n.dias)} días × ${fmtMoney(n.precioDia)}${+n.horasExtraN ? ` · ${fmtDias(n.horasExtraN)} h extra` : ''}` : esc(n.obraId ? obraNombre(n.obraId) : 'Estructura / general')}</div>`, csv: (n) => empNombre(n.empleadoId) },
       { k: 'dev', label: 'Devengado', cls: 'num', sort: (n) => nominaCalc(n).devengado, render: (n) => fmtMoney(nominaCalc(n).devengado) },
       { k: 'sst', label: 'SS trabajador', cls: 'num', sort: (n) => nominaCalc(n).ssTrab, render: (n) => fmtMoney(nominaCalc(n).ssTrab) },
       { k: 'irpf', label: 'IRPF', cls: 'num', sort: (n) => nominaCalc(n).irpf, render: (n) => `${fmtMoney(nominaCalc(n).irpf)}<div class="muted">${fmtPct(n.irpfPct)}</div>` },
@@ -695,10 +741,121 @@ function Nominas(query = {}) {
     });
   });
 }
+/* ---------------- parte diario (rejilla del mes) ---------------- */
+const DIAS_SEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function obraDeTexto(txt) {
+  const t = norm(String(txt || '').trim()); if (!t) return '';
+  const c = obrasLista().find((o) => norm(`${o.numero} · ${o.proyecto}`) === t || norm(o.proyecto) === t || norm(o.numero) === t);
+  return c?.id || '';
+}
+function ParteDiario(body, periodo, manage) {
+  const [y, m] = periodo.split('-').map(Number);
+  const nDias = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const fechas = Array.from({ length: nDias }, (_, i) => `${periodo}-${String(i + 1).padStart(2, '0')}`);
+  const conMarcas = new Set(partesDelMes(periodo).flatMap((p) => Object.keys(p.marcas || {})));
+  const emps = DB.empleados.filter((e) => porDias(e) && (e.estado !== 'Baja' || conMarcas.has(e.id))).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const cab = `<div class="card-pad" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--border)"><label class="hint" for="pMes" style="font-weight:600">Mes</label><input class="in" type="month" id="pMes" value="${periodo}" style="width:auto">
+    <span class="hint" style="margin-left:auto">Toca una casilla: <b>1</b> día completo → <b>½</b> medio día → vacío. Se guarda solo.</span></div>`;
+  if (!emps.length) {
+    body.innerHTML = cab + `<div class="card-pad">${emptyState('Aún no hay empleados que cobren por días. En la pestaña <b>Empleados</b>, crea uno y elige la forma de pago «Por días trabajados» con su precio por día.', 'users')}</div>`;
+    $('#pMes').addEventListener('change', (e) => e.target.value && go(`/nominas?p=${e.target.value}&tab=parte`));
+    return;
+  }
+  const idParte = (f) => `pd_${String(DB.empresa.id || 'x').slice(0, 8)}_${f}`;
+  const parteDe = (f) => (DB.partes || []).find((p) => p.fecha === f);
+  const hoy = todayISO();
+  const proyectosUsados = [...new Set((DB.partes || []).map((p) => (p.proyecto || '').trim()).filter(Boolean))];
+  const lista = [...obrasLista().map((o) => `${o.numero} · ${o.proyecto}`), ...proyectosUsados];
+  const marca = (v) => (+v === 1 ? '1' : +v === 0.5 ? '½' : +v ? fmtDias(v) : '');
+  const dis = manage ? '' : 'disabled';
+  const fila = (f) => {
+    const p = parteDe(f), dow = new Date(f + 'T12:00:00Z').getUTCDay();
+    return `<tr data-f="${f}" class="${dow === 0 ? 'pd-dom' : dow === 6 ? 'pd-sab' : ''}${f === hoy ? ' pd-hoy' : ''}">
+      <td class="pd-fecha"><b>${f.slice(8)}</b> <span>${DIAS_SEM[dow]}</span></td>
+      <td class="pd-proy"><input class="in" list="pdProy" data-proy value="${esc(p?.proyecto || '')}" placeholder="${dow === 0 ? '' : 'Proyecto…'}" ${dis}>${p?.obraId ? `<span class="pd-obra" title="Vinculado a la obra ${esc(obraNombre(p.obraId))}">${ico('check')}</span>` : ''}</td>
+      ${emps.map((e) => { const v = p?.marcas?.[e.id]; return `<td class="pd-c"><button type="button" class="pd-m${v ? ' on' : ''}" data-e="${e.id}" aria-label="${esc(e.nombre)} ${f}" ${dis}>${marca(v)}</button></td>`; }).join('')}
+      <td class="pd-acc">${manage ? `<button type="button" class="btn sm ghost" data-copiar title="Igual que el último día apuntado">${ico('copy')}</button>` : ''}</td></tr>`;
+  };
+  const pie = () => {
+    const calc = emps.map((e) => {
+      const n = nominasActivas().find((x) => x.empleadoId === e.id && x.periodo === periodo && x.modo === 'dias');
+      const prop = nominaDias(e, periodo, n || {});
+      return { e, n, prop, c: nominaCalc(prop) };
+    });
+    const total = r2(sumBy(calc, (x) => x.c.liquido));
+    const cel = (f) => calc.map((x) => `<td class="num">${f(x)}</td>`).join('');
+    return `<tr><th colspan="2">Días trabajados</th>${cel((x) => `<b>${fmtDias(x.prop.dias)}</b>`)}<td></td></tr>
+      <tr><th colspan="2">Precio por día</th>${cel((x) => fmtMoney(x.prop.precioDia))}<td></td></tr>
+      <tr><th colspan="2">Horas extra, pluses y anticipos <span class="muted" style="font-weight:400">(en la nómina de cada uno)</span></th>${cel((x) => { const extra = r2(x.c.liquido - x.prop.salarioBase); return extra ? `${extra > 0 ? '+' : ''}${fmtMoney(extra)}${+x.prop.horasExtraN ? `<div class="muted">${fmtDias(x.prop.horasExtraN)} h extra</div>` : ''}` : '<span class="muted">—</span>'; })}<td></td></tr>
+      <tr class="pd-total"><th colspan="2">Total a pagar</th>${cel((x) => `<b>${fmtMoney(x.c.liquido)}</b>${x.n ? `<div class="muted">${nominaEstado(x.n)}</div>` : ''}`)}<td></td></tr>
+      <tr class="pd-total"><th colspan="2">TOTAL NÓMINA ${esc(nombrePeriodo(periodo).toUpperCase())}</th><td colspan="${emps.length}" class="num"><b style="font-size:16px">${fmtMoney(total)}</b></td><td></td></tr>`;
+  };
+  body.innerHTML = cab + `<datalist id="pdProy">${[...new Set(lista)].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="pd-wrap"><table class="pd-tbl"><thead><tr><th class="pd-fecha">Fecha</th><th class="pd-proy">Proyecto</th>${emps.map((e) => `<th class="pd-c" title="${esc(e.nombre)}">${esc(e.nombre.split(' ')[0])}</th>`).join('')}<th></th></tr></thead>
+    <tbody>${fechas.map(fila).join('')}</tbody><tfoot id="pdPie">${pie()}</tfoot></table></div>
+    <p class="hint card-pad" style="margin:0">El proyecto se escribe libremente («Dalmacia», «Paro»…). Si coincide con un presupuesto aprobado se vincula a esa obra ${ico('check')} y su mano de obra cuenta en los costes de la obra. Al terminar el mes, pulsa «Calcular pagos»: se crea la nómina de cada trabajador con sus días; ahí se añaden horas extra, pluses o anticipos.</p>`;
+  $('#pMes').addEventListener('change', (e) => e.target.value && go(`/nominas?p=${e.target.value}&tab=parte`));
+  const guardar = (f, cambiar) => {
+    let p = parteDe(f);
+    if (!p) { p = { id: idParte(f), fecha: f, proyecto: '', obraId: '', marcas: {}, creado: new Date().toISOString(), creadoPor: Store.user().nombre }; DB.partes.push(p); }
+    cambiar(p);
+    Object.keys(p.marcas).forEach((k) => { if (!+p.marcas[k]) delete p.marcas[k]; });
+    p.actualizado = new Date().toISOString();
+    if (!p.proyecto && !Object.keys(p.marcas).length) DB.partes = DB.partes.filter((x) => x !== p);
+    persist();
+    $('#pdPie').innerHTML = pie();
+  };
+  const tbody = $('.pd-tbl tbody', body);
+  const repintar = (f) => { const tr = $(`tr[data-f="${f}"]`, tbody); tr.outerHTML = fila(f); };
+  tbody.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button'); if (!b || !manage) return;
+    const f = b.closest('tr').dataset.f;
+    if (b.classList.contains('pd-m')) {
+      const e = b.dataset.e;
+      guardar(f, (p) => { const v = +p.marcas[e] || 0; p.marcas[e] = v === 0 ? 1 : v === 1 ? 0.5 : 0; });
+      b.textContent = marca(parteDe(f)?.marcas?.[e]); b.classList.toggle('on', !!parteDe(f)?.marcas?.[e]);
+    } else if (b.hasAttribute('data-copiar')) {
+      const ant = (DB.partes || []).filter((p) => p.fecha < f && (p.proyecto || Object.keys(p.marcas || {}).length)).sort((a, z) => z.fecha.localeCompare(a.fecha))[0];
+      if (!ant) return toast('No hay ningún día anterior apuntado.', 'bad');
+      guardar(f, (p) => { p.proyecto = ant.proyecto || ''; p.obraId = ant.obraId || ''; p.marcas = { ...(ant.marcas || {}) }; });
+      repintar(f); toast(`Copiado del ${fmtDate(ant.fecha)}`);
+    }
+  });
+  tbody.addEventListener('change', (ev) => {
+    const inp = ev.target; if (!inp.matches('[data-proy]')) return;
+    const f = inp.closest('tr').dataset.f, txt = inp.value.trim();
+    guardar(f, (p) => { p.proyecto = txt; p.obraId = obraDeTexto(txt); });
+    repintar(f);
+  });
+  $('#calcDias')?.addEventListener('click', () => {
+    if (finBloqueado()) return;
+    let creadas = 0, actualizadas = 0; const pagadas = [];
+    emps.forEach((e) => {
+      const n = nominasActivas().find((x) => x.empleadoId === e.id && x.periodo === periodo && x.modo === 'dias');
+      if (!n) {
+        const prop = nominaPropuesta(e, periodo); if (!prop.dias) return;
+        DB.nominas.push({ id: uid('nom'), ...prop, creado: new Date().toISOString(), creadoPor: Store.user().nombre }); creadas++;
+        return;
+      }
+      const nuevo = nominaDias(e, periodo, n);
+      if (nominaPagado(n) > 0.01 && Math.abs(nominaCalc(nuevo).liquido - nominaCalc(n).liquido) > 0.01) { pagadas.push(e.nombre); return; }
+      Object.assign(n, nuevo, { actualizado: new Date().toISOString() }); actualizadas++;
+    });
+    if (creadas || actualizadas) audit('Crear', 'Nómina', periodo, `Pagos por días de ${nombrePeriodo(periodo)}: ${creadas} nueva(s), ${actualizadas} actualizada(s)`);
+    persist();
+    if (pagadas.length) toast(`No se recalculan porque ya tienen pagos: ${pagadas.join(', ')}. Anula el pago en Tesorería si hay que corregirlas.`, 'bad');
+    else toast(creadas || actualizadas ? `Pagos calculados: ${creadas} nueva(s), ${actualizadas} actualizada(s)` : 'No hay días apuntados este mes.');
+    go(`/nominas?p=${periodo}&tab=nominas`);
+  });
+}
 function pagarNomina(n, fecha, cuenta) {
   const falta = r2(nominaCalc(n).liquido - nominaPagado(n)); if (falta <= 0) return null;
   return nuevoMovimiento({ fecha, tipo: 'Salida', categoria: 'Nómina', concepto: `Nómina ${nombrePeriodo(n.periodo)} · ${empNombre(n.empleadoId)}`, importe: falta, cuenta, nominaId: n.id, obraId: n.obraId || '' });
 }
+const NOMINA_DIAS_CAMPOS = [
+  ['Días trabajados', [['dias', 'Días trabajados'], ['precioDia', 'Precio por día'], ['horasExtraN', 'Horas extra (número)'], ['precioHora', 'Precio por hora extra']]],
+  ['Otros importes', [['complementos', 'Pluses y otros a favor'], ['dietas', 'Dietas y gastos'], ['otrasDeducciones', 'Anticipos y descuentos']]],
+];
 const NOMINA_CAMPOS = [
   ['Devengos', [['salarioBase', 'Salario base'], ['complementos', 'Complementos y pluses'], ['horasExtra', 'Horas extraordinarias'], ['pagaExtra', 'Paga extra / prorrata'], ['dietas', 'Dietas y kilometraje (exentas)']]],
   ['Cotización e IRPF', [['prorrataCC', 'Prorrata pagas extra (solo cotiza)'], ['ssTrabPct', '% Seguridad Social trabajador'], ['irpfPct', '% retención IRPF'], ['otrasDeducciones', 'Otras deducciones (anticipos…)']]],
@@ -712,34 +869,51 @@ function NominaForm(id, query = {}) {
   const emp0 = getEmp(existing?.empleadoId || query.emp) || DB.empleados.find((e) => e.estado !== 'Baja');
   if (!emp0) { toast('Primero da de alta a un empleado.', 'bad'); return go('/nominas/empleados/nuevo'); }
   const d = existing ? clone(existing) : nominaPropuesta(emp0, periodo);
+  const modoDias = d.modo === 'dias';
+  const CAMPOS = modoDias ? NOMINA_DIAS_CAMPOS : NOMINA_CAMPOS;
   view.innerHTML = pageHead(existing ? `Nómina de ${esc(empNombre(d.empleadoId))}` : 'Nueva nómina', `${nombrePeriodo(d.periodo)} · los importes se calculan al momento`, '', `<a href="#/nominas?p=${d.periodo}">Nóminas</a> / ${existing ? nombrePeriodo(d.periodo) : 'Nueva'}`) +
     `<div class="grid g-main"><form class="card card-pad" id="frm" novalidate><div class="form-grid">
       <div class="section-title">Datos</div>
       <div class="f s6"><label>Empleado</label><select class="in" name="empleadoId" ${existing ? 'disabled' : ''}>${DB.empleados.filter((e) => e.estado !== 'Baja' || e.id === d.empleadoId).map((e) => `<option value="${e.id}" ${e.id === d.empleadoId ? 'selected' : ''}>${esc(e.nombre)} · ${esc(e.puesto || '')}</option>`).join('')}</select></div>
       <div class="f s3"><label>Mes</label><input class="in" type="month" name="periodo" value="${d.periodo}" ${existing ? 'readonly' : ''}></div>
-      <div class="f s3"><label>&nbsp;</label>${existing ? '' : `<button type="button" class="btn" id="recalc">${ico('clock')}Cargar desde la ficha</button>`}</div>
-      <div class="f s9"><label>Obra (para imputar la mano de obra)</label><select class="in" name="obraId">${obraOptions(d.obraId)}</select></div>
-      <div class="f s3"><label>% de la jornada en esa obra</label>${numIn('obraPct', d.obraPct ?? 100)}</div>
-      ${NOMINA_CAMPOS.map(([sec, campos]) => `<div class="section-title">${sec}</div>` + campos.map(([k, l]) => `<div class="f s4"><label>${l}</label>${numIn(k, d[k])}</div>`).join('')).join('')}
+      <div class="f s3"><label>&nbsp;</label>${modoDias ? `<button type="button" class="btn" id="recalc">${ico('clock')}Cargar del parte diario</button>` : existing ? '' : `<button type="button" class="btn" id="recalc">${ico('clock')}Cargar desde la ficha</button>`}</div>
+      ${modoDias ? `<div class="f s12"><label>Proyectos del mes (según el parte diario)</label><div class="hint" id="reparto" style="padding:6px 0">${esc(repartoTexto(d) || 'Sin días apuntados')}</div></div>` : `<div class="f s9"><label>Obra (para imputar la mano de obra)</label><select class="in" name="obraId">${obraOptions(d.obraId)}</select></div>
+      <div class="f s3"><label>% de la jornada en esa obra</label>${numIn('obraPct', d.obraPct ?? 100)}</div>`}
+      ${CAMPOS.map(([sec, campos]) => `<div class="section-title">${sec}</div>` + campos.map(([k, l]) => `<div class="f s4"><label>${l}</label>${numIn(k, d[k])}</div>`).join('')).join('')}
       <div class="f s12"><label>Observaciones</label><textarea class="in" name="observaciones">${esc(d.observaciones || '')}</textarea></div>
-    </div><p class="hint">Cálculo simplificado: no aplica las bases mínimas y máximas de cotización ni el tipo especial de las horas extra. Para la nómina oficial, contrasta con tu gestoría.</p>
+    </div><p class="hint">${modoDias ? 'Pago por días trabajados: días × precio por día + horas extra × precio por hora + pluses y dietas − anticipos. Sin retenciones de Seguridad Social ni IRPF.' : 'Cálculo simplificado: no aplica las bases mínimas y máximas de cotización ni el tipo especial de las horas extra. Para la nómina oficial, contrasta con tu gestoría.'}</p>
     <div class="btn-row" style="justify-content:flex-end;margin-top:12px"><a class="btn" href="${existing ? '#/nominas/' + id : '#/nominas?p=' + d.periodo}">Cancelar</a><button class="btn primary">${ico('check')}Guardar nómina</button></div></form>
     <div class="card" style="align-self:start"><div class="card-head"><h3>Resumen</h3></div><div class="card-pad" id="res"></div></div></div>`;
   const form = $('#frm');
-  const leer = () => { const v = formValues(form); const o = { ...d }; NOMINA_CAMPOS.forEach(([, cs]) => cs.forEach(([k]) => { o[k] = +v[k] || 0; })); return o; };
+  const leer = () => {
+    const v = formValues(form); const o = { ...d }; CAMPOS.forEach(([, cs]) => cs.forEach(([k]) => { o[k] = +v[k] || 0; }));
+    if (modoDias) { o.salarioBase = r2(o.dias * o.precioDia); o.horasExtra = r2(o.horasExtraN * o.precioHora); }
+    return o;
+  };
   const res = () => {
+    if (!document.body.contains(form)) return;
     const c = nominaCalc(leer());
+    if (modoDias) { const o = leer(); $('#res').innerHTML = `<table class="mini-tbl"><tbody>${filaImporte(`Días: ${fmtDias(o.dias)} × ${fmtMoney(o.precioDia)}`, o.salarioBase)}${+o.horasExtra ? filaImporte(`Horas extra: ${fmtDias(o.horasExtraN)} × ${fmtMoney(o.precioHora)}`, o.horasExtra) : ''}${+o.complementos ? filaImporte('Pluses', o.complementos) : ''}${+o.dietas ? filaImporte('Dietas y gastos', o.dietas) : ''}${+o.otrasDeducciones ? filaImporte('− Anticipos y descuentos', o.otrasDeducciones, { indent: 1 }) : ''}${filaImporte('Total a pagar', c.liquido, { b: 1, color: 'var(--ok)' })}</tbody></table>`; return; }
     $('#res').innerHTML = `<table class="mini-tbl"><tbody>${filaImporte('Total devengado', c.devengado, { b: 1 })}${filaImporte('Base de cotización', c.baseCC)}${filaImporte('Base sujeta a IRPF', c.baseIRPF)}${filaImporte('− Seguridad Social trabajador', c.ssTrab, { indent: 1 })}${filaImporte('− Retención IRPF', c.irpf, { indent: 1 })}${filaImporte('− Otras deducciones', +leer().otrasDeducciones || 0, { indent: 1 })}${filaImporte('Líquido a percibir', c.liquido, { b: 1, color: 'var(--ok)' })}${filaImporte('Seguridad Social empresa', c.ssEmp)}${filaImporte('Coste total para la empresa', c.coste, { b: 1 })}</tbody></table>`;
   };
   form.addEventListener('input', res);
   form.addEventListener('focusout', () => setTimeout(res, 0));
   $('#recalc')?.addEventListener('click', () => {
     const e = getEmp(form.empleadoId.value); if (!e) return;
+    if (modoDias) {
+      const p = nominaDias(e, form.periodo.value || periodo, leer());
+      Object.assign(d, { reparto: p.reparto, obraId: p.obraId });
+      form.elements.dias.value = fmtInputNum(p.dias); $('#reparto').textContent = repartoTexto(p) || 'Sin días apuntados'; res(); return;
+    }
     const p = nominaPropuesta(e, form.periodo.value || periodo);
-    NOMINA_CAMPOS.forEach(([, cs]) => cs.forEach(([k]) => { form.elements[k].value = fmtInputNum(p[k]); }));
+    CAMPOS.forEach(([, cs]) => cs.forEach(([k]) => { form.elements[k].value = fmtInputNum(p[k]); }));
     form.obraId.value = p.obraId || ''; res();
   });
-  form.empleadoId.addEventListener('change', () => $('#recalc')?.click());
+  form.empleadoId.addEventListener('change', () => {
+    const e = getEmp(form.empleadoId.value);
+    if (porDias(e) !== modoDias) return go(`/nominas/nueva?p=${form.periodo.value || periodo}&emp=${e.id}`);
+    $('#recalc')?.click();
+  });
   form.periodo?.addEventListener('change', () => $('#recalc')?.click());
   res();
   form.addEventListener('submit', (e) => {
@@ -748,7 +922,8 @@ function NominaForm(id, query = {}) {
     const per = existing ? d.periodo : v.periodo;
     if (!/^\d{4}-\d{2}$/.test(per || '')) return toast('Indica el mes de la nómina.', 'bad');
     const empId = existing ? d.empleadoId : v.empleadoId;
-    const data = { ...o, periodo: per, empleadoId: empId, obraId: v.obraId || '', obraPct: v.obraId ? Math.min(100, Math.max(0, v.obraPct === '' ? 100 : +v.obraPct)) : 100, observaciones: v.observaciones || '' };
+    const data = modoDias ? { ...o, periodo: per, empleadoId: empId, observaciones: v.observaciones || '' }
+      : { ...o, periodo: per, empleadoId: empId, obraId: v.obraId || '', obraPct: v.obraId ? Math.min(100, Math.max(0, v.obraPct === '' ? 100 : +v.obraPct)) : 100, observaciones: v.observaciones || '' };
     if (existing) {
       if (nominaCalc(data).liquido < nominaPagado(existing) - 0.01) return toast('El nuevo líquido es menor que lo ya pagado. Anula antes el pago en Tesorería.', 'bad');
       const before = clone(existing); Object.assign(existing, data, { actualizado: new Date().toISOString() });
@@ -767,12 +942,12 @@ function NominaDetalle(id) {
   const pagos = DB.movimientos.filter((m) => m.nominaId === id && m.estado !== 'Anulado');
   const ref = `${n.periodo} · ${empNombre(n.empleadoId)}`;
   const E = DB.empresa;
-  view.innerHTML = pageHead(`Nómina ${nombrePeriodo(n.periodo)} ${badge(est)}`, `${esc(empNombre(n.empleadoId))} · ${esc(e?.puesto || '')}`,
+  view.innerHTML = pageHead(`Nómina ${nombrePeriodo(n.periodo)} ${badge(est)}`, `${esc(empNombre(n.empleadoId))}${e?.puesto ? ' · ' + esc(e.puesto) : ''}`,
     manage && n.estado !== 'Anulada' ? `${est === 'Pendiente de pago' ? `<button class="btn primary" id="pagar">${ico('cash')}Registrar pago</button>` : ''}<a class="btn" href="#/nominas/${id}/editar">${ico('edit')}Editar</a><button class="btn" id="imp">${ico('download')}Imprimir recibo</button><button class="btn danger" id="anular">${ico('x')}Anular</button>` : `<button class="btn" id="imp">${ico('download')}Imprimir recibo</button>`,
     `<a href="#/nominas?p=${n.periodo}">Nóminas</a> / ${nombrePeriodo(n.periodo)}`) + avisoFin() +
     kpis([['Devengado', fmtMoney(c.devengado), 'invoice'], ['Líquido', fmtMoney(c.liquido), 'wallet', `Pagado ${fmtMoney(nominaPagado(n))}`], ['SS total (TC)', fmtMoney(c.ssTotal), 'shield'], ['Coste empresa', fmtMoney(c.coste), 'trend']]) +
     `<div class="grid g-main mt"><div class="card"><div id="recibo" class="card-pad">${reciboNomina(n)}</div></div>
-     <div class="grid" style="align-content:start"><div class="card card-pad"><div class="kv" style="grid-template-columns:1fr 1fr">${[['Empleado', e ? `<a href="#/nominas/empleados/${e.id}/editar">${esc(e.nombre)}</a>` : '—'], ['DNI / NIE', esc(e?.nif || '—')], ['Nº afiliación SS', esc(e?.naf || '—')], ['Obra', esc(obraNombre(n.obraId))], ['Empresa', esc(E.razonSocial || '')], ['Registrada por', esc(n.creadoPor || '')]].map(([k, v]) => `<div><small>${k}</small><span>${v}</span></div>`).join('')}</div></div>
+     <div class="grid" style="align-content:start"><div class="card card-pad"><div class="kv" style="grid-template-columns:1fr 1fr">${[['Empleado', e ? `<a href="#/nominas/empleados/${e.id}/editar">${esc(e.nombre)}</a>` : '—'], ['DNI / NIE', esc(e?.nif || '—')], ['Nº afiliación SS', esc(e?.naf || '—')], [n.modo === 'dias' ? 'Proyectos' : 'Obra', esc(n.modo === 'dias' ? repartoTexto(n) || '—' : obraNombre(n.obraId))], ['Empresa', esc(E.razonSocial || '')], ['Registrada por', esc(n.creadoPor || '')]].map(([k, v]) => `<div><small>${k}</small><span>${v}</span></div>`).join('')}</div></div>
      <div class="card"><div class="card-head"><h3>Pagos</h3></div><div class="card-pad" style="padding-top:4px">${pagos.length ? `<table class="mini-tbl">${pagos.map((m) => `<tr><td>${fmtDate(m.fecha)}<div class="muted">${esc(m.numero)} · ${esc(m.cuenta)}</div></td><td class="num">${fmtMoney(m.importe)}</td></tr>`).join('')}</table>` : emptyState('Sin pagos', 'wallet')}</div></div>
      <div class="card"><div class="card-head"><h3>Historial</h3></div><div class="card-pad">${historyFor(ref)}</div></div></div></div>`;
   $('#pagar')?.addEventListener('click', () => {
@@ -795,6 +970,14 @@ function NominaDetalle(id) {
 function reciboNomina(n) {
   const c = nominaCalc(n), e = getEmp(n.empleadoId) || {}, E = DB.empresa;
   const fila = (l, v, extra = '') => `<tr><td>${l}${extra ? ` <span class="muted">${extra}</span>` : ''}</td><td class="num">${fmtMoney(v)}</td></tr>`;
+  if (n.modo === 'dias') return `<h2>Liquidación de días trabajados · ${esc(nombrePeriodo(n.periodo))}</h2>
+    <p class="muted" style="margin:0 0 14px">${esc(E.razonSocial || '')}<br>Trabajador: <b>${esc(e.nombre || '')}</b>${e.nif ? ` · DNI/NIE ${esc(e.nif)}` : ''}${e.puesto ? ` · ${esc(e.puesto)}` : ''}</p>
+    <table class="mini-tbl"><tbody>
+      ${fila('Días trabajados', n.salarioBase, `${fmtDias(n.dias)} × ${fmtMoney(n.precioDia)}`)}${+n.horasExtra ? fila('Horas extra', n.horasExtra, `${fmtDias(n.horasExtraN)} h × ${fmtMoney(n.precioHora)}`) : ''}${+n.complementos ? fila('Pluses y otros', n.complementos) : ''}${+n.dietas ? fila('Dietas y gastos', n.dietas) : ''}
+      ${+n.otrasDeducciones ? fila('− Anticipos y descuentos', -n.otrasDeducciones) : ''}
+      <tr><td><b>Total a pagar</b></td><td class="num"><b>${fmtMoney(c.liquido)}</b></td></tr>
+      ${n.reparto?.length ? `<tr><td colspan="2" class="muted">Proyectos: ${esc(repartoTexto(n))}</td></tr>` : ''}
+    </tbody></table>`;
   return `<h2>Recibo de salarios · ${esc(nombrePeriodo(n.periodo))}</h2>
     <p class="muted" style="margin:0 0 14px">${esc(E.razonSocial || '')} · CIF ${esc(E.nit || '')}<br>Trabajador: <b>${esc(e.nombre || '')}</b> · DNI/NIE ${esc(e.nif || '—')} · Nº SS ${esc(e.naf || '—')} · ${esc(e.puesto || '')}</p>
     <table class="mini-tbl"><tbody>
@@ -828,6 +1011,9 @@ const EMPLEADO_FIELDS = [
   ['estado', 'Situación', 's3', { options: ['Alta', 'Baja'] }],
   ['jornada', 'Jornada', 's3', { options: ['Completa', 'Parcial'] }],
   ['sec', 'Retribución'],
+  ['modoPago', 'Forma de pago', 's4', { options: MODOS_PAGO }],
+  ['precioDia', 'Precio por día', 's4', { req: 1, type: 'number' }],
+  ['precioHoraExtra', 'Precio por hora extra', 's4', { type: 'number' }],
   ['salarioBrutoAnual', 'Salario bruto anual', 's4', { req: 1, type: 'number' }],
   ['pagas', 'Pagas', 's4', { options: PAGAS }],
   ['complementos', 'Complementos fijos al mes', 's4', { type: 'number' }],
@@ -836,7 +1022,7 @@ const EMPLEADO_FIELDS = [
 ];
 function EmpleadoForm(id) {
   if (denyGestionar('nominas', '/nominas?tab=empleados') || finBloqueado('/nominas?tab=empleados')) return;
-  const e = id ? getEmp(id) : { codigo: '(se asigna al guardar)', estado: 'Alta', pagas: PAGAS[0], tipoContrato: 'Indefinido', jornada: 'Completa', fechaAlta: todayISO(), irpfPct: finFiscal('irpfDefault'), grupoCotizacion: '8 · Oficiales de 1.ª y 2.ª' };
+  const e = id ? getEmp(id) : { codigo: '(se asigna al guardar)', estado: 'Alta', modoPago: MODOS_PAGO[0], pagas: PAGAS[0], tipoContrato: 'Indefinido', jornada: 'Completa', fechaAlta: todayISO(), irpfPct: finFiscal('irpfDefault'), grupoCotizacion: '8 · Oficiales de 1.ª y 2.ª' };
   if (id && !e) return notFound();
   const nNom = id ? DB.nominas.filter((n) => n.empleadoId === id).length : 0;
   view.innerHTML = pageHead(id ? esc(e.nombre) : 'Nuevo empleado', id ? `${esc(e.codigo)} · ${nNom} nómina(s)` : 'Los campos con * son obligatorios', id ? `<a class="btn" href="#/nominas/nueva?emp=${id}">${ico('plus')}Nómina</a>` : '', `<a href="#/nominas?tab=empleados">Empleados</a> / ${id ? esc(e.codigo) : 'Nuevo'}`) +
@@ -844,18 +1030,35 @@ function EmpleadoForm(id) {
      <div class="btn-row" style="justify-content:flex-end;margin-top:18px"><a class="btn" href="#/nominas?tab=empleados">Cancelar</a><button class="btn primary">${ico('check')}Guardar empleado</button></div></form>
      <div class="card" style="align-self:start"><div class="card-head"><div><h3>Nómina mensual estimada</h3><p>Mes ordinario, con los parámetros de Configuración</p></div></div><div class="card-pad" id="est"></div></div></div>`;
   const form = $('#frm');
+  const SOLO_DIAS = ['precioDia', 'precioHoraExtra'], SOLO_NOMINA = ['salarioBrutoAnual', 'pagas', 'complementos', 'irpfPct', 'grupoCotizacion'];
+  const esDias = () => form.modoPago.value === MODO_DIAS;
+  const campos = () => EMPLEADO_FIELDS.map((f) => {
+    if (!f[3]) return f;
+    const o = { ...f[3] };
+    if (esDias() && ['salarioBrutoAnual', 'nif', 'puesto'].includes(f[0])) o.req = 0;
+    if (!esDias() && SOLO_DIAS.includes(f[0])) o.req = 0;
+    return [f[0], f[1], f[2], o];
+  });
+  const ajustar = () => {
+    SOLO_DIAS.forEach((k) => { form.elements[k].closest('.f').hidden = !esDias(); });
+    SOLO_NOMINA.forEach((k) => { form.elements[k].closest('.f').hidden = esDias(); });
+    ['nif', 'puesto'].forEach((k) => { const r = form.elements[k].closest('.f').querySelector('.req'); if (r) r.hidden = esDias(); });
+    $('#est').closest('.card').querySelector('.card-head').innerHTML = esDias() ? '<div><h3>Pago estimado</h3><p>Según los días que se apunten en el parte diario</p></div>' : '<div><h3>Nómina mensual estimada</h3><p>Mes ordinario, con los parámetros de Configuración</p></div>';
+  };
+  form.modoPago.addEventListener('change', ajustar); ajustar();
   const est = () => {
     const v = formValues(form);
+    if (esDias()) { const pd = +v.precioDia || 0; $('#est').innerHTML = `<table class="mini-tbl"><tbody>${filaImporte('1 día', pd)}${filaImporte('Medio día', r2(pd / 2))}${filaImporte('Mes de 20 días', r2(pd * 20), { b: 1 })}${filaImporte('Mes de 22 días', r2(pd * 22), { b: 1 })}</tbody></table><p class="hint">Sin Seguridad Social ni IRPF: se paga lo que suman los días, más horas extra y pluses.</p>`; return; }
     const n = nominaPropuesta({ ...v, salarioBrutoAnual: +v.salarioBrutoAnual || 0, complementos: +v.complementos || 0 }, '2000-01'), c = nominaCalc(n);
     $('#est').innerHTML = `<table class="mini-tbl"><tbody>${filaImporte('Bruto mensual', c.devengado)}${filaImporte('− SS trabajador', c.ssTrab, { indent: 1 })}${filaImporte('− IRPF', c.irpf, { indent: 1 })}${filaImporte('Líquido', c.liquido, { b: 1 })}${filaImporte('SS empresa', c.ssEmp)}${filaImporte('Coste empresa / mes', c.coste, { b: 1 })}${filaImporte('Coste empresa / año', r2(((+v.salarioBrutoAnual || 0) + (+v.complementos || 0) * 12) * (1 + (finFiscal('ssEmpPct') + finFiscal('ssAtPct')) / 100)), { b: 1 })}</tbody></table>`;
   };
   form.addEventListener('input', est); form.addEventListener('change', est); est();
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!validateRequired(form, EMPLEADO_FIELDS)) return toast('Revisa los campos obligatorios marcados en rojo.', 'bad');
+    if (!validateRequired(form, campos())) return toast('Revisa los campos obligatorios marcados en rojo.', 'bad');
     const v = formValues(form); delete v.codigo;
     v.nif = String(v.nif).replace(/[\s.-]/g, '').toUpperCase();
-    const dup = DB.empleados.find((x) => x.id !== id && String(x.nif || '').toUpperCase() === v.nif);
+    const dup = v.nif && DB.empleados.find((x) => x.id !== id && String(x.nif || '').toUpperCase() === v.nif);
     if (dup) { form.nif.classList.add('invalid'); return toast(`Ese DNI/NIE ya existe: ${dup.nombre}`, 'bad'); }
     if (v.estado === 'Baja' && !v.fechaBaja) v.fechaBaja = todayISO();
     if (id) {
