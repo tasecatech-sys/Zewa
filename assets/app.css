@@ -477,3 +477,39 @@ textarea.in { resize: vertical; min-height: 70px; }
   .doc .d-totals { width: 100%; }
   .preview-frame { padding: 8px; }
 }
+
+/* ---------- Parte diario (nóminas por días) ---------- */
+.pd-wrap { overflow: auto; max-height: 70vh; }
+.pd-tbl { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+.pd-tbl th, .pd-tbl td { padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.pd-tbl thead th { position: sticky; top: 0; z-index: 2; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--text-3); text-align: left; padding: 8px 6px; }
+.pd-tbl tfoot th, .pd-tbl tfoot td { position: sticky; bottom: 0; z-index: 1; }
+.pd-tbl tfoot tr:not(:last-child) th, .pd-tbl tfoot tr:not(:last-child) td { position: static; }
+.pd-tbl tfoot th { text-align: left; font-size: 12px; }
+.pd-tbl tfoot td { text-align: center; }
+.pd-tbl tfoot tr:first-child th, .pd-tbl tfoot tr:first-child td { border-top: 2px solid var(--border); }
+.pd-tbl .pd-total th, .pd-tbl .pd-total td { background: var(--surface-2); }
+.pd-tbl .pd-fecha { position: sticky; left: 0; z-index: 1; white-space: nowrap; min-width: 64px; }
+.pd-tbl thead .pd-fecha { z-index: 3; }
+.pd-tbl .pd-fecha span { color: var(--text-3); font-size: 12px; }
+.pd-tbl .pd-proy { min-width: 170px; }
+.pd-tbl td.pd-proy { position: relative; }
+.pd-tbl .pd-proy .in { padding: 5px 26px 5px 8px; min-height: 0; height: 32px; font-size: 13px; }
+.pd-tbl .pd-obra { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #15803d; display: flex; }
+.pd-tbl .pd-obra .i { width: 14px; height: 14px; }
+.pd-tbl th.pd-c, .pd-tbl td.pd-c { text-align: center; min-width: 58px; }
+.pd-m { width: 40px; height: 32px; border-radius: 6px; border: 1px solid var(--border); background: transparent; font: 600 14px/1 inherit; color: var(--brand, #283d6a); cursor: pointer; }
+.pd-m.on { background: var(--brand, #283d6a); border-color: var(--brand, #283d6a); color: #fff; }
+.pd-m:disabled { cursor: default; }
+.pd-m:not(:disabled):hover { border-color: var(--gold); }
+.pd-tbl tr.pd-sab td { background: var(--gold-50); }
+.pd-tbl tr.pd-dom td { background: var(--surface-2); color: var(--text-3); }
+.pd-tbl tr.pd-hoy td.pd-fecha { box-shadow: inset 3px 0 0 var(--gold); }
+.pd-tbl .pd-acc { width: 36px; }
+.pd-tbl .pd-acc .btn { padding: 4px 6px; }
+@media (max-width: 640px) {
+  .pd-tbl .pd-proy { min-width: 120px; }
+  .pd-tbl th.pd-c, .pd-tbl td.pd-c { min-width: 46px; padding: 3px 3px; }
+  .pd-tbl .pd-fecha { min-width: 54px; }
+  .pd-wrap { max-height: 64vh; }
+}
