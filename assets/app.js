@@ -1446,8 +1446,8 @@ function PlantillaEditor(id, query = {}) {
   const cfg = clone((viewV || cur).config);
   const sample = sampleDoc(p.tipo);
   let nombre = p.nombre;
-  const usados = { cotizacion: DB.cotizaciones, factura: DB.facturas, abono: DB.abonos }[p.tipo].filter((d) => d.plantilla?.id === p.id).length;
-  view.innerHTML = pageHead(`${esc(p.nombre)} ${badge(p.estado)}`, `${{ cotizacion: 'Presupuesto', factura: 'Factura', abono: 'Cobro' }[p.tipo]} · ${viewV ? `viendo versión ${viewV.version} (histórica)` : `versión actual v${cur.version}`} · usada por ${usados} documento(s)`,
+  const usados = ({ cotizacion: DB.cotizaciones, factura: DB.facturas, abono: DB.abonos, nomina: DB.nominas || [] }[p.tipo] || []).filter((d) => d.plantilla?.id === p.id).length;
+  view.innerHTML = pageHead(`${esc(p.nombre)} ${badge(p.estado)}`, `${{ cotizacion: 'Presupuesto', factura: 'Factura', abono: 'Cobro', nomina: 'Nómina' }[p.tipo]} · ${viewV ? `viendo versión ${viewV.version} (histórica)` : `versión actual v${cur.version}`} · usada por ${usados} documento(s)`,
     !puede ? '' : `${p.estado !== 'Activa' ? `<button class="btn" id="activar">${ico('check')}Activar</button>` : ''}${viewV ? `<a class="btn" href="#/plantillas/${id}">Volver a la actual</a><button class="btn primary" id="restore">${ico('clock')}Restaurar esta versión</button>` : `<button class="btn primary" id="save">${ico('check')}Guardar como v${cur.version + 1}</button>`}`,
     `<a href="#/plantillas">Plantillas</a> / ${esc(p.nombre)}`) +
     `<div class="tpl-layout"><div class="grid">
