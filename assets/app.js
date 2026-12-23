@@ -1406,12 +1406,13 @@ function signDialog(tipo, d) {
    MÓDULO 6 · PLANTILLAS
    ========================================================== */
 function sampleDoc(tipo) {
+  if (tipo === 'nomina') return sampleNomina();
   const list = { cotizacion: DB.cotizaciones, factura: DB.facturas, abono: DB.abonos }[tipo];
   const real = [...list].reverse().find((x) => x.estado !== 'Anulada' && x.estado !== 'Anulado');
   return real ? { ...real, plantilla: null } : null;
 }
 function Plantillas() {
-  const tipos = [['cotizacion', 'Presupuestos'], ['factura', 'Facturas'], ['abono', 'Recibos de pago']];
+  const tipos = [['cotizacion', 'Presupuestos'], ['factura', 'Facturas'], ['abono', 'Recibos de pago'], ['nomina', 'Nóminas']];
   const puede = puedeGestionar('plantillas');
   view.innerHTML = pageHead('Plantillas de documentos', 'Diseño de presupuestos, facturas y recibos. Cada cambio crea una versión nueva: los documentos ya emitidos conservan su diseño original.', puede ? `<button class="btn primary" id="newTpl">${ico('plus')}Nueva plantilla</button>` : '') +
     tipos.map(([t, l]) => `<h3 style="margin:22px 0 10px;font-size:15px">${l}</h3><div class="grid g-3">${DB.plantillas.filter((p) => p.tipo === t).map((p) => {
@@ -1465,7 +1466,7 @@ function PlantillaEditor(id, query = {}) {
         ${cfg.docx ? `<div style="display:flex;gap:10px;align-items:center"><span class="file-ico" style="background:#2b579a">DOCX</span><div style="flex:1;min-width:0"><b style="word-break:break-all">${esc(cfg.docxNombre || 'plantilla.docx')}</b><div class="hint">${Math.round(cfg.docx.length * 0.75 / 1024)} KB · ${usaWord() ? 'en uso' : 'guardada, pero el documento usa el diseñador'}</div></div></div>
           <div class="btn-row mt"><button class="btn sm" id="wDown">${ico('download')}Descargar para editar</button><label class="btn sm primary">${ico('upload')}Subir versión editada<input type="file" accept=".docx" id="wIn" hidden data-edit></label><button class="btn sm ghost danger" id="wDel" data-edit>Quitar</button></div>`
         : `<div class="drop" id="wDrop" style="padding:18px">${ico('upload')}<div><b>Sube tu plantilla Word (.docx)</b></div><small>Arrastra el archivo aquí o haz clic · máx. 3 MB</small><input type="file" accept=".docx" id="wIn" hidden data-edit></div>
-          ${p.tipo === 'cotizacion' ? `<button class="btn sm mt" id="wEj" data-edit>${ico('layout')}Cargar plantilla Word con el membrete Zewá</button>` : ''}`}
+          ${p.tipo === 'cotizacion' || p.tipo === 'nomina' ? `<button class="btn sm mt" id="wEj" data-edit>${ico('layout')}Cargar plantilla Word con el membrete Zewá</button>` : ''}`}
       </div></div>
       <div class="f s12" id="wCheck">${wordCheck}</div>
       <div class="f s12"><details ${cfg.docx ? '' : 'open'}><summary style="cursor:pointer;font-weight:600">¿Cómo preparar la plantilla en Word?</summary>
@@ -1477,7 +1478,7 @@ function PlantillaEditor(id, query = {}) {
           <li>Sube el archivo, revisa la vista previa y pulsa <b>Guardar como v${cur.version + 1}</b>. Los documentos ya emitidos no cambian.</li>
         </ol></details></div>
       <div class="f s12"><details><summary style="cursor:pointer;font-weight:600">Variables disponibles (clic para copiar)</summary>
-        ${WORD_VARS.map(([g, l]) => `<div style="margin-top:10px"><small style="color:var(--brand);font-weight:700;text-transform:uppercase;letter-spacing:.05em">${esc(g)}</small><table class="mini-tbl">${l.map(([k, dsc]) => `<tr><td style="white-space:nowrap"><code class="wvar" style="cursor:pointer" title="Copiar">{{${k.split(' / ')[0]}}}</code></td><td>${esc(dsc)}</td></tr>`).join('')}</table></div>`).join('')}
+        ${(p.tipo === 'nomina' ? WORD_VARS_NOMINA : WORD_VARS).map(([g, l]) => `<div style="margin-top:10px"><small style="color:var(--brand);font-weight:700;text-transform:uppercase;letter-spacing:.05em">${esc(g)}</small><table class="mini-tbl">${l.map(([k, dsc]) => `<tr><td style="white-space:nowrap"><code class="wvar" style="cursor:pointer" title="Copiar">{{${k.split(' / ')[0]}}}</code></td><td>${esc(dsc)}</td></tr>`).join('')}</table></div>`).join('')}
       </details></div></div>`,
     dis: () => `<div class="form-grid">
       ${usaWord() ? `<div class="f s12"><div style="padding:10px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn)">Esta plantilla usa un archivo Word: el diseño se cambia editando el .docx. Estas opciones aplican solo al diseñador del sistema.</div></div>` : ''}
@@ -1548,7 +1549,9 @@ function PlantillaEditor(id, query = {}) {
       drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); });
     }
     $('#wEj')?.addEventListener('click', async () => {
-      try { const r = await fetch('plantillas/presupuesto-membrete-zewa.docx'); if (!r.ok) throw 0; loadDocx(new Uint8Array(await r.arrayBuffer()), 'Presupuesto_Membrete_Zewa.docx'); }
+      try { const f = p.tipo === 'nomina' ? 'plantillas/nomina-membrete-zewa.docx' : 'plantillas/presupuesto-membrete-zewa.docx';
+        const n = p.tipo === 'nomina' ? 'Nomina_Membrete_Zewa.docx' : 'Presupuesto_Membrete_Zewa.docx';
+        const r = await fetch(f); if (!r.ok) throw 0; loadDocx(new Uint8Array(await r.arrayBuffer()), n); }
       catch (e) { toast('No se pudo cargar el ejemplo. Abre el sistema desde el servidor local (http://localhost…).', 'bad'); }
     });
     $('#wDown')?.addEventListener('click', () => downloadFile(cfg.docxNombre || 'plantilla.docx', cfg.docx));

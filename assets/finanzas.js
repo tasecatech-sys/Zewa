@@ -943,7 +943,7 @@ function NominaDetalle(id) {
   const ref = `${n.periodo} · ${empNombre(n.empleadoId)}`;
   const E = DB.empresa;
   view.innerHTML = pageHead(`Nómina ${nombrePeriodo(n.periodo)} ${badge(est)}`, `${esc(empNombre(n.empleadoId))}${e?.puesto ? ' · ' + esc(e.puesto) : ''}`,
-    manage && n.estado !== 'Anulada' ? `${est === 'Pendiente de pago' ? `<button class="btn primary" id="pagar">${ico('cash')}Registrar pago</button>` : ''}<a class="btn" href="#/nominas/${id}/editar">${ico('edit')}Editar</a><button class="btn" id="imp">${ico('download')}Imprimir recibo</button><button class="btn danger" id="anular">${ico('x')}Anular</button>` : `<button class="btn" id="imp">${ico('download')}Imprimir recibo</button>`,
+    manage && n.estado !== 'Anulada' ? `${est === 'Pendiente de pago' ? `<button class="btn primary" id="pagar">${ico('cash')}Registrar pago</button>` : ''}<a class="btn" href="#/nominas/${id}/editar">${ico('edit')}Editar</a><button class="btn" id="dlWord">${ico('download')}Descargar recibo</button><button class="btn" id="impWord">${ico('eye')}Imprimir recibo</button><button class="btn danger" id="anular">${ico('x')}Anular</button>` : `<button class="btn" id="dlWord">${ico('download')}Descargar recibo</button><button class="btn" id="impWord">${ico('eye')}Imprimir recibo</button>`,
     `<a href="#/nominas?p=${n.periodo}">Nóminas</a> / ${nombrePeriodo(n.periodo)}`) + avisoFin() +
     kpis([['Devengado', fmtMoney(c.devengado), 'invoice'], ['Líquido', fmtMoney(c.liquido), 'wallet', `Pagado ${fmtMoney(nominaPagado(n))}`], ['SS total (TC)', fmtMoney(c.ssTotal), 'shield'], ['Coste empresa', fmtMoney(c.coste), 'trend']]) +
     `<div class="grid g-main mt"><div class="card"><div id="recibo" class="card-pad">${reciboNomina(n)}</div></div>
@@ -955,7 +955,12 @@ function NominaDetalle(id) {
     modal({ title: 'Pagar nómina', okText: 'Registrar pago', body: `<div class="form-grid"><div class="f s6"><label>Fecha</label><input class="in" type="date" name="fecha" value="${todayISO()}"></div><div class="f s6"><label>Cuenta</label><select class="in" name="cuenta">${opts(CUENTAS_TES)}</select></div></div>`,
       onOk: (ov) => { pagarNomina(n, $('[name=fecha]', ov).value || todayISO(), $('[name=cuenta]', ov).value); persist(); toast('Pago registrado'); route(); } });
   });
-  $('#imp').addEventListener('click', () => {
+  $('#dlWord').addEventListener('click', () => downloadWordNomina(n));
+  $('#impWord').addEventListener('click', () => {
+    /* Si hay plantilla Word de nómina activa, usa esa; si no, cae al HTML básico */
+    const tpl = DB.plantillas.find((p) => p.tipo === 'nomina' && p.estado === 'Activa');
+    const cfg = tpl && tpl.versiones[tpl.versiones.length - 1].config;
+    if (cfg?.formato === 'word' && cfg.docx) return printWordNomina(n);
     const w = window.open('', '_blank');
     if (!w) return toast('Permite las ventanas emergentes para imprimir.', 'bad');
     w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Nómina ${esc(nombrePeriodo(n.periodo))} · ${esc(empNombre(n.empleadoId))}</title><style>body{font:13px/1.5 Inter,Arial,sans-serif;color:#0f172a;margin:32px}table{width:100%;border-collapse:collapse}td{padding:5px 8px;border-bottom:1px solid #e3e8ef}td.num{text-align:right;white-space:nowrap}h2{color:#283d6a;margin:0 0 4px}.muted{color:#64748b}</style></head><body>${reciboNomina(n)}<script>onload=()=>print()<\/script></body></html>`);

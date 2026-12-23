@@ -316,6 +316,7 @@ function defaultTemplateConfig(tipo) {
     cotizacion: ['encabezado', 'cliente', 'general', 'detalle', 'totales', 'condiciones', 'notas', 'firma', 'pie', 'condGenerales'],
     factura: ['encabezado', 'cliente', 'general', 'detalle', 'totales', 'abonos', 'banco', 'notas', 'firma', 'pie'],
     abono: ['encabezado', 'cliente', 'general', 'detalle', 'totales', 'banco', 'notas', 'firma', 'pie'],
+    nomina: ['encabezado', 'empleado', 'devengos', 'deducciones', 'liquido', 'firma', 'pie'],
   }[tipo];
   return {
     // Estilo corporativo Zewá (membrete "Plantilla Zewa.docx"): azul marino + dorado, logo arriba a la izquierda
@@ -351,9 +352,9 @@ function seed() {
   const c5 = mkCli({ tipo: 'Jurídica', razonSocial: 'Logística Express del Norte S.A.', nombreComercial: 'LogiExpress', nit: 'A48111222', telefono: '944 66 12 00', celular: '611 000 778', email: 'tesoreria@logiexpress.es', direccion: 'Polígono Industrial Asua, Nave 14', codigoPostal: '48950', ciudad: 'Erandio', departamento: 'Bizkaia', contacto: 'Paola Méndez', cargo: 'Tesorera', observaciones: '' });
   const c6 = mkCli({ tipo: 'Física', razonSocial: 'Jorge Iván Castaño', nombreComercial: 'JC Asesoría', nit: '79555111C', telefono: '', celular: '617 123 456', email: 'jorge@jcasesoria.es', direccion: 'Calle Larios, 8', codigoPostal: '29005', ciudad: 'Málaga', departamento: 'Málaga', contacto: 'Jorge Castaño', cargo: 'Asesor fiscal', observaciones: '' });
 
-  ['cotizacion', 'factura', 'abono'].forEach((t) => {
+  ['cotizacion', 'factura', 'abono', 'nomina'].forEach((t) => {
     const cfg = defaultTemplateConfig(t);
-    db.plantillas.push({ id: uid('tpl'), tipo: t, nombre: { cotizacion: 'Presupuesto corporativo', factura: 'Factura estándar', abono: 'Recibo de pago' }[t], estado: 'Activa', creado: new Date(now - 180 * 864e5).toISOString(), creadoPor: 'Administrador', versiones: [{ version: 1, fecha: new Date(now - 180 * 864e5).toISOString(), usuario: 'Administrador', nota: 'Versión inicial', config: cfg }] });
+    db.plantillas.push({ id: uid('tpl'), tipo: t, nombre: { cotizacion: 'Presupuesto corporativo', factura: 'Factura estándar', abono: 'Recibo de pago', nomina: 'Recibo de nómina' }[t], estado: 'Activa', creado: new Date(now - 180 * 864e5).toISOString(), creadoPor: 'Administrador', versiones: [{ version: 1, fecha: new Date(now - 180 * 864e5).toISOString(), usuario: 'Administrador', nota: 'Versión inicial', config: cfg }] });
   });
   const alt = defaultTemplateConfig('cotizacion');
   alt.color = '#0f766e'; alt.color2 = '#134e4a';
